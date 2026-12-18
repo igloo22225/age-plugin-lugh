@@ -12,24 +12,37 @@ import (
 )
 
 const (
-	mlkem768X25519Name       = "mlkem768x25519"
-	mlkem768X25519EncSize    = mlkem.CiphertextSize768 + 32
-	mlkem768X25519BodySize   = 16 + chacha20poly1305.Overhead
-	mlkem768X25519SecretSize = 32
-	hpkeAgePQInfo            = "age-encryption.org/mlkem768x25519"
+	mlkem768X25519Name     = "mlkem768x25519"
+	mlkem768X25519KEMID    = uint16(0x647a)
+	mlkem768X25519PubSize  = mlkem.EncapsulationKeySize768 + 32
+	mlkem768X25519EncSize  = mlkem.CiphertextSize768 + 32
+	mlkem768X25519HPKEInfo = "age-encryption.org/mlkem768x25519"
+
+	mlkem768P256Name         = "mlkem768p256"
+	mlkem768P256StanzaType   = "mlkem768p256tag"
+	mlkem768P256V2StanzaType = "mlkem768p256tagv2"
+	mlkem768P256KEMID        = uint16(0x0050)
+	mlkem768P256PubSize      = mlkem.EncapsulationKeySize768 + 65
+	mlkem768P256EncSize      = mlkem.CiphertextSize768 + 65
+	mlkem768P256TagSize      = 4
+	mlkem768P256HPKEInfo     = "age-encryption.org/mlkem768p256tag"
+	mlkem768P256V2HPKEInfo   = "age-encryption.org/mlkem768p256tagv2"
+
+	hpkeBodySize   = 16 + chacha20poly1305.Overhead
+	hpkeSecretSize = 32
 )
 
 var errHPKEOpenFailed = errors.New("failed to decrypt file key")
 
-func openMLKEM768X25519(sharedSecret, body []byte) ([]byte, error) {
-	if len(sharedSecret) != mlkem768X25519SecretSize {
+func openHPKE(kemID uint16, info string, sharedSecret, body []byte) ([]byte, error) {
+	if len(sharedSecret) != hpkeSecretSize {
 		return nil, fmt.Errorf("invalid shared secret length %d", len(sharedSecret))
 	}
-	if len(body) != mlkem768X25519BodySize {
+	if len(body) != hpkeBodySize {
 		return nil, fmt.Errorf("invalid encrypted file key length %d", len(body))
 	}
 
-	suiteID := []byte{'H', 'P', 'K', 'E', 0x64, 0x7a, 0x00, 0x01, 0x00, 0x03}
+	suiteID := []byte{'H', 'P', 'K', 'E', byte(kemID >> 8), byte(kemID), 0x00, 0x01, 0x00, 0x03}
 	labeledExtract := func(salt []byte, label string, ikm []byte) ([]byte, error) {
 		labeledIKM := make([]byte, 0, len("HPKE-v1")+len(suiteID)+len(label)+len(ikm))
 		labeledIKM = append(labeledIKM, "HPKE-v1"...)
@@ -55,7 +68,7 @@ func openMLKEM768X25519(sharedSecret, body []byte) ([]byte, error) {
 		return nil, fmt.Errorf("HPKE psk_id_hash: %w", err)
 	}
 	defer clear(pskIDHash)
-	infoHash, err := labeledExtract(nil, "info_hash", []byte(hpkeAgePQInfo))
+	infoHash, err := labeledExtract(nil, "info_hash", []byte(info))
 	if err != nil {
 		return nil, fmt.Errorf("HPKE info_hash: %w", err)
 	}

@@ -17,7 +17,7 @@ const usage = `Usage:
   age-plugin-lugh -version
 
 Options:
-  -recipient   Print the native age1pq1... recipient from the lugh KEM socket.
+  -recipient   Print the native age1pq1... or age1tagpq1... recipient from the lugh KEM socket.
   -identity    Print an age identity pinned to the lugh KEM key.
   -socket PATH Use this lugh KEM UNIX socket (default: $AGE_LUGH_SOCK).
   -version     Print the version.
@@ -29,6 +29,7 @@ Examples:
   age-plugin-lugh -recipient
   age-plugin-lugh -identity > identity.txt
   age -r age1pq1... -o encrypted.age plaintext
+  age -r age1tagpq1... -o encrypted.age plaintext
   age -e -i identity.txt -o encrypted.age plaintext
   age -e -j lugh -o encrypted.age plaintext
   age -d -i identity.txt -o plaintext encrypted.age
@@ -130,7 +131,7 @@ func printLughKey(socketPath string, socketSet, identity bool) error {
 		return err
 	}
 	if !identity {
-		if _, err := fmt.Fprintln(os.Stdout, key.Recipient); err != nil {
+		if _, err := fmt.Fprintln(os.Stdout, key.Encoded); err != nil {
 			return fmt.Errorf("failed to write recipient: %w", err)
 		}
 		return nil
@@ -153,7 +154,7 @@ func printLughKey(socketPath string, socketSet, identity bool) error {
 			return fmt.Errorf("failed to write identity: %w", err)
 		}
 	}
-	if _, err := fmt.Fprintf(os.Stdout, "# public key: %s\n%s\n", key.Recipient, plugin.EncodeIdentity(pluginName, payload)); err != nil {
+	if _, err := fmt.Fprintf(os.Stdout, "# public key: %s\n%s\n", key.Encoded, plugin.EncodeIdentity(pluginName, payload)); err != nil {
 		return fmt.Errorf("failed to write identity: %w", err)
 	}
 	return nil
