@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"filippo.io/age"
+	"filippo.io/age/tag"
 )
 
 const (
@@ -89,29 +90,75 @@ func decodeBase64Strict(s string) ([]byte, error) {
 	return base64.RawStdEncoding.Strict().DecodeString(s)
 }
 
-func parseMLKEM768X25519Stanza(s *age.Stanza) ([]byte, error) {
+type parsedStanza struct {
+	keyFormat  string
+	stanzaType string
+	tag        []byte
+	enc        []byte
+	body       []byte
+}
+
+func parseMLKEM768X25519Stanza(s *age.Stanza) (parsedStanza, error) {
 	if len(s.Args) != 1 {
-		return nil, fmt.Errorf("invalid %s stanza: expected one argument", mlkem768X25519Name)
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza: expected one argument", mlkem768X25519Name)
 	}
 	enc, err := decodeBase64Strict(s.Args[0])
 	if err != nil {
-		return nil, fmt.Errorf("invalid %s stanza encapsulation: %w", mlkem768X25519Name, err)
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza encapsulation: %w", mlkem768X25519Name, err)
 	}
 	if len(enc) != mlkem768X25519EncSize {
-		return nil, fmt.Errorf("invalid %s stanza encapsulation size: got %d, want %d", mlkem768X25519Name, len(enc), mlkem768X25519EncSize)
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza encapsulation size: got %d, want %d", mlkem768X25519Name, len(enc), mlkem768X25519EncSize)
 	}
 	epk := enc[mlkem.CiphertextSize768:]
 	if _, err := ecdh.X25519().NewPublicKey(epk); err != nil {
-		return nil, fmt.Errorf("invalid %s stanza X25519 public key: %w", mlkem768X25519Name, err)
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza X25519 public key: %w", mlkem768X25519Name, err)
 	}
 	var zero [32]byte
 	if subtle.ConstantTimeCompare(epk, zero[:]) == 1 {
-		return nil, fmt.Errorf("invalid %s stanza: X25519 public key is zero", mlkem768X25519Name)
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza: X25519 public key is zero", mlkem768X25519Name)
 	}
-	if len(s.Body) != mlkem768X25519BodySize {
-		return nil, fmt.Errorf("invalid %s stanza body size: got %d, want %d", mlkem768X25519Name, len(s.Body), mlkem768X25519BodySize)
+	if len(s.Body) != hpkeBodySize {
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza body size: got %d, want %d", mlkem768X25519Name, len(s.Body), hpkeBodySize)
 	}
-	return enc, nil
+	return parsedStanza{
+		keyFormat:  mlkem768X25519Name,
+		stanzaType: mlkem768X25519Name,
+		enc:        enc,
+		body:       s.Body,
+	}, nil
+}
+
+func parseMLKEM768P256TagStanza(s *age.Stanza) (parsedStanza, error) {
+	if len(s.Args) != 2 {
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza: expected two arguments", s.Type)
+	}
+	tagBytes, err := decodeBase64Strict(s.Args[0])
+	if err != nil {
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza tag: %w", s.Type, err)
+	}
+	if len(tagBytes) != mlkem768P256TagSize {
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza tag size: got %d, want %d", s.Type, len(tagBytes), mlkem768P256TagSize)
+	}
+	enc, err := decodeBase64Strict(s.Args[1])
+	if err != nil {
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza encapsulation: %w", s.Type, err)
+	}
+	if len(enc) != mlkem768P256EncSize {
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza encapsulation size: got %d, want %d", s.Type, len(enc), mlkem768P256EncSize)
+	}
+	if _, err := ecdh.P256().NewPublicKey(enc[mlkem.CiphertextSize768:]); err != nil {
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza P-256 public key: %w", s.Type, err)
+	}
+	if len(s.Body) != hpkeBodySize {
+		return parsedStanza{}, fmt.Errorf("invalid %s stanza body size: got %d, want %d", s.Type, len(s.Body), hpkeBodySize)
+	}
+	return parsedStanza{
+		keyFormat:  mlkem768P256Name,
+		stanzaType: s.Type,
+		tag:        tagBytes,
+		enc:        enc,
+		body:       s.Body,
+	}, nil
 }
 
 type lughIdentity struct {
@@ -127,22 +174,22 @@ func newLughIdentity(data []byte) (age.Identity, error) {
 }
 
 func (id *lughIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
-	var matching []struct {
-		enc  []byte
-		body []byte
-	}
+	var matching []parsedStanza
 	for _, stanza := range stanzas {
-		if stanza.Type != mlkem768X25519Name {
+		var parsed parsedStanza
+		var err error
+		switch stanza.Type {
+		case mlkem768X25519Name:
+			parsed, err = parseMLKEM768X25519Stanza(stanza)
+		case mlkem768P256V2StanzaType, mlkem768P256StanzaType:
+			parsed, err = parseMLKEM768P256TagStanza(stanza)
+		default:
 			continue
 		}
-		enc, err := parseMLKEM768X25519Stanza(stanza)
 		if err != nil {
 			return nil, err
 		}
-		matching = append(matching, struct {
-			enc  []byte
-			body []byte
-		}{enc: enc, body: stanza.Body})
+		matching = append(matching, parsed)
 	}
 	if len(matching) == 0 {
 		return nil, age.ErrIncorrectIdentity
@@ -170,12 +217,42 @@ func (id *lughIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
 		return nil, err
 	}
 
+	format := key.Key.Format
+	var tagRec *tag.Recipient
+	if format == mlkem768P256Name {
+		var ok bool
+		tagRec, ok = key.Recipient.(*tag.Recipient)
+		if !ok {
+			return nil, fmt.Errorf("unexpected recipient type %T for %s", key.Recipient, format)
+		}
+	}
 	for _, stanza := range matching {
+		if stanza.keyFormat != format {
+			continue
+		}
+		info := mlkem768X25519HPKEInfo
+		if tagRec != nil {
+			var expTag []byte
+			switch stanza.stanzaType {
+			case mlkem768P256V2StanzaType:
+				expTag, err = tagRec.TagV2(stanza.enc)
+				info = mlkem768P256V2HPKEInfo
+			case mlkem768P256StanzaType:
+				expTag, err = tagRec.Tag(stanza.enc)
+				info = mlkem768P256HPKEInfo
+			}
+			if err != nil {
+				return nil, err
+			}
+			if subtle.ConstantTimeCompare(stanza.tag, expTag) != 1 {
+				continue
+			}
+		}
 		sharedSecret, err := client.Decapsulate(key.Key, stanza.enc)
 		if err != nil {
 			return nil, err
 		}
-		fileKey, openErr := openMLKEM768X25519(sharedSecret, stanza.body)
+		fileKey, openErr := openHPKE(key.Spec.kemID, info, sharedSecret, stanza.body)
 		clear(sharedSecret)
 		if openErr == nil {
 			return fileKey, nil
@@ -210,5 +287,5 @@ func newLughRecipientFromIdentity(data []byte) (age.Recipient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return age.ParseHybridRecipient(key.Recipient)
+	return key.Recipient, nil
 }
