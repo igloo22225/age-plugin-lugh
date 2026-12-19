@@ -70,3 +70,7 @@ When `age` runs a plugin, it starts it in a temp folder, not your current folder
 
 - Post-quantum `age` recipients (`age1pq1...`, `age1tagpq1...`, and `age-plugin-lugh` identities) cannot be mixed with classical `age1...` recipients.
 - PIN and touch prompts come from `lugh`. With `mlkem768x25519`, multiple stanzas must be tried in turn because they do not identify their key. With `mlkem768p256` (`age1tagpq1...`), stanzas carry a 4-byte tag, so non-matching stanzas are skipped without prompting `lugh`.
+
+## Disclaimer
+
+This repository is a personal test/experiment and is not an official Cloudflare project. It is not supported, maintained, or endorsed by Cloudflare. Use at your own risk.
